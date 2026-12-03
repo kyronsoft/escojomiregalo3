@@ -9,9 +9,10 @@ use Illuminate\Support\Facades\DB;
 
 // Para exportar a Excel (xlsx)
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Collection;
 use Maatwebsite\Excel\Facades\Excel;
-use Maatwebsite\Excel\Concerns\WithHeadings;
-use Maatwebsite\Excel\Concerns\FromCollection;
+use App\Exports\SeleccionadosHojaExport;
+use App\Exports\SeleccionadosPorClienteExport;
 
 class SeleccionadosController extends Controller
 {
@@ -121,7 +122,7 @@ class SeleccionadosController extends Controller
     }
 
     /**
-     * Exportación XLSX con las columnas exactas y en el orden solicitado.
+     * Exportación XLSX de una campaña (una hoja).
      */
     public function export(Request $request)
     {
@@ -136,35 +137,114 @@ class SeleccionadosController extends Controller
 
         // Si viene campaña, se respeta solo si el usuario tiene acceso.
         // Para no-Admin con campaña ajena manipulada, se ignora el filtro y baseQuery mantiene el scope por NIT.
-        if (!empty($campaignId)) {
-            $belongs = Campaign::query()
-                ->where('id', (int) $campaignId)
-                ->when(!$isAdmin, fn($q) => $q->where('nit', $user?->nit))
-                ->exists();
+        $belongs = Campaign::query()
+            ->where('id', (int) $campaignId)
+            ->when(!$isAdmin, fn($q) => $q->where('nit', $user?->nit))
+            ->exists();
 
-            if (!$belongs) {
-                if ($isAdmin) {
-                    abort(403, 'La campaña seleccionada no existe o no tiene acceso a ella.');
-                }
-
-                $request->merge([
-                    'idcampaign' => null,
-                    'idcampaing' => null,
-                ]);
+        if (!$belongs) {
+            if ($isAdmin) {
+                abort(403, 'La campaña seleccionada no existe o no tiene acceso a ella.');
             }
+
+            $request->merge([
+                'idcampaign' => null,
+                'idcampaing' => null,
+            ]);
         }
 
-        // Misma base query, sin paginar, y orden coherente
-        $q = $this->baseQuery($request)
-            ->orderBy(DB::raw('CASE WHEN s.created_at IS NULL THEN 1 ELSE 0 END'))
+        $filename = 'seleccionados_' . now()->format('Ymd_His') . '.xlsx';
+
+        return Excel::download(
+            new SeleccionadosHojaExport($this->reportRows($request), $this->reportHeadings(), 'Seleccionados'),
+            $filename
+        );
+    }
+
+    /**
+     * Exportación XLSX por cliente (NIT): una hoja por cada campaña del cliente
+     * al que pertenece la campaña seleccionada.
+     */
+    public function exportPorCliente(Request $request)
+    {
+        $campaignId = $request->input('idcampaign', $request->input('idcampaing'));
+
+        if (empty($campaignId)) {
+            abort(422, 'Debes seleccionar una campaña para identificar el cliente.');
+        }
+
+        $user    = Auth::user();
+        $isAdmin = $user?->hasRole('Admin');
+
+        $campaign = Campaign::query()
+            ->where('id', (int) $campaignId)
+            ->when(!$isAdmin, fn($q) => $q->where('nit', $user?->nit))
+            ->first();
+
+        if (!$campaign) {
+            abort(403, 'La campaña seleccionada no existe o no tiene acceso a ella.');
+        }
+
+        $campanas = Campaign::query()
+            ->where('nit', $campaign->nit)
+            ->orderBy('nombre')
+            ->get(['id', 'nombre']);
+
+        $usados = [];
+        $hojas  = [];
+        foreach ($campanas as $c) {
+            $req = $request->duplicate();
+            $req->merge(['idcampaign' => $c->id, 'idcampaing' => $c->id]);
+
+            $hojas[] = new SeleccionadosHojaExport(
+                $this->reportRows($req),
+                $this->reportHeadings(),
+                $this->tituloHoja((string) ($c->nombre ?? ''), (int) $c->id, $usados)
+            );
+        }
+
+        $filename = 'seleccionados_cliente_' . now()->format('Ymd_His') . '.xlsx';
+
+        return Excel::download(new SeleccionadosPorClienteExport($hojas), $filename);
+    }
+
+    /**
+     * Exportación XLSX consolidada: una sola hoja con todas las campañas existentes
+     * (visibles para el usuario). Ignora el filtro de campaña; respeta el resto de filtros.
+     */
+    public function exportConsolidado(Request $request)
+    {
+        $request->merge([
+            'idcampaign' => null,
+            'idcampaing' => null,
+        ]);
+
+        $filename = 'seleccionados_consolidado_' . now()->format('Ymd_His') . '.xlsx';
+
+        return Excel::download(
+            new SeleccionadosHojaExport($this->reportRows($request, true), $this->reportHeadings(true), 'Consolidado'),
+            $filename
+        );
+    }
+
+    /**
+     * Filas del reporte en el orden y formato de exportación.
+     * Con $conCampania = true, antepone el nombre de la campaña y ordena por campaña.
+     */
+    private function reportRows(Request $request, bool $conCampania = false): Collection
+    {
+        $q = $this->baseQuery($request);
+
+        if ($conCampania) {
+            $q->orderBy('c.nombre')->orderBy('cc.idcampaign');
+        }
+
+        $q->orderBy(DB::raw('CASE WHEN s.created_at IS NULL THEN 1 ELSE 0 END'))
             ->orderByDesc('s.created_at')
             ->orderBy('col.nombre')
             ->orderBy('h.nombre_hijo');
 
-        $rows = $q->get();
-
-        // Mapeo al orden EXACTO requerido
-        $exportRows = $rows->map(function ($r) {
+        return $q->get()->map(function ($r) use ($conCampania) {
             $fecha = null;
             if (!empty($r->created_at)) {
                 try {
@@ -173,13 +253,14 @@ class SeleccionadosController extends Controller
                     $fecha = (string) $r->created_at;
                 }
             }
-            return [
+
+            $fila = [
                 $r->referencia,     // Referencia (puede venir null si no ha seleccionado)
                 $r->toy_name,       // Nombre Referencia (nombre del juguete/combo seleccionado)
                 $fecha,             // Fecha Selección
                 $r->documento,      // Documento
                 $r->colaborador,    // Colaborador
-                $r->politicadatos,    // Politica Datos
+                $r->politicadatos,  // Politica Datos
                 $r->telefono,       // Telefono
                 $r->nombre_hijo,    // Nombre Hijo (incluye aunque no haya selección)
                 $r->genero_hijo,    // Genero
@@ -192,8 +273,13 @@ class SeleccionadosController extends Controller
                 $r->email,          // Email
                 $r->empresa,        // Empresa
             ];
-        });
 
+            return $conCampania ? array_merge([$r->campaign_name], $fila) : $fila;
+        });
+    }
+
+    private function reportHeadings(bool $conCampania = false): array
+    {
         $headings = [
             'Referencia',
             'Nombre Referencia',
@@ -214,29 +300,27 @@ class SeleccionadosController extends Controller
             'Empresa',
         ];
 
-        $export = new class($exportRows, $headings) implements FromCollection, WithHeadings {
-            private $rows;
-            private $headings;
+        return $conCampania ? array_merge(['Campaña'], $headings) : $headings;
+    }
 
-            public function __construct($rows, $headings)
-            {
-                $this->rows = $rows;
-                $this->headings = $headings;
-            }
+    /**
+     * Título de hoja válido para Excel: máx. 31 caracteres, sin []:*?/\ y único en el libro.
+     */
+    private function tituloHoja(string $nombre, int $id, array &$usados): string
+    {
+        $base = trim(str_replace(['\\', '/', '?', '*', '[', ']', ':'], ' ', $nombre));
+        $base = $base !== '' ? mb_substr($base, 0, 31) : 'Campaña ' . $id;
 
-            public function collection()
-            {
-                return $this->rows;
-            }
+        $titulo = $base;
+        $n = 2;
+        while (in_array(mb_strtolower($titulo), $usados, true)) {
+            $sufijo = ' (' . $n++ . ')';
+            $titulo = mb_substr($base, 0, 31 - mb_strlen($sufijo)) . $sufijo;
+        }
 
-            public function headings(): array
-            {
-                return $this->headings;
-            }
-        };
+        $usados[] = mb_strtolower($titulo);
 
-        $filename = 'seleccionados_' . now()->format('Ymd_His') . '.xlsx';
-        return Excel::download($export, $filename);
+        return $titulo;
     }
 
     /**

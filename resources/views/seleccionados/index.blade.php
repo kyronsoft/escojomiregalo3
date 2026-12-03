@@ -143,6 +143,20 @@
                             title="{{ $campaignId ? 'Exportar Excel' : 'Selecciona una campaña para exportar' }}">
                             Exportar Excel
                         </a>
+                        <a id="btnExportCliente"
+                            href="{{ $campaignId ? route('seleccionados.export.cliente', request()->query()) : '#' }}"
+                            class="btn btn-outline-success {{ $campaignId ? '' : 'disabled' }}"
+                            aria-disabled="{{ $campaignId ? 'false' : 'true' }}"
+                            tabindex="{{ $campaignId ? '0' : '-1' }}"
+                            title="{{ $campaignId ? 'Un solo archivo con una hoja por cada campaña del cliente' : 'Selecciona una campaña para identificar el cliente' }}">
+                            Descargar por cliente
+                        </a>
+                        <a id="btnExportConsolidado"
+                            href="{{ route('seleccionados.export.consolidado', request()->except(['idcampaign', 'idcampaing'])) }}"
+                            class="btn btn-outline-success"
+                            title="Un solo archivo con todas las campañas existentes">
+                            Consolidado
+                        </a>
                         <button class="btn btn-primary" type="submit">Filtrar</button>
                     </div>
                 </div>
@@ -175,6 +189,10 @@
     const formEl = document.getElementById('filtersForm');
     const perPageEl = document.getElementById('perPage');
     const exportBtn = document.getElementById('btnExportExcel');
+    const exportClienteBtn = document.getElementById('btnExportCliente');
+    const exportConsolidadoBtn = document.getElementById('btnExportConsolidado');
+    const exportClienteUrlBase = @json(route('seleccionados.export.cliente'));
+    const exportConsolidadoUrlBase = @json(route('seleccionados.export.consolidado'));
     const resumenEl = document.getElementById('tablaResumen');
     const campaignWarning = document.getElementById('campaignWarning');
     const selectionToast = document.getElementById('selectionToast');
@@ -209,11 +227,45 @@
         return usp.toString();
     }
 
+    function setLinkState(el, enabled, href, enabledTitle, disabledTitle) {
+        el.href = enabled ? href : '#';
+        el.classList.toggle('disabled', !enabled);
+        if (enabled) {
+            el.removeAttribute('aria-disabled');
+            el.removeAttribute('tabindex');
+        } else {
+            el.setAttribute('aria-disabled', 'true');
+            el.setAttribute('tabindex', '-1');
+        }
+        el.title = enabled ? enabledTitle : disabledTitle;
+    }
+
+    function updateBulkExportLinks(q, hasCampaign) {
+        const sinCampania = { ...q };
+        delete sinCampania.idcampaign;
+        delete sinCampania.idcampaing;
+
+        setLinkState(
+            exportClienteBtn, hasCampaign,
+            exportClienteUrlBase + '?' + buildQuery(q),
+            'Un solo archivo con una hoja por cada campaña del cliente',
+            'Selecciona una campaña para identificar el cliente'
+        );
+        // El consolidado no depende de la campaña seleccionada
+        setLinkState(
+            exportConsolidadoBtn, true,
+            exportConsolidadoUrlBase + '?' + buildQuery(sinCampania),
+            'Un solo archivo con todas las campañas existentes',
+            ''
+        );
+    }
+
     function updateExportHref() {
         const q = getFilters();
         delete q.size;
         delete q.page;
         const hasCampaign = (q.idcampaign || '').trim() !== '';
+        updateBulkExportLinks(q, hasCampaign);
         if (hasCampaign) {
             exportBtn.href = exportUrlBase + '?' + buildQuery(q);
             exportBtn.classList.remove('disabled');
@@ -325,6 +377,13 @@
         if (this.classList.contains('disabled')) {
             e.preventDefault();
             showToast('Selecciona una campaña antes de exportar el avance.');
+        }
+    });
+
+    exportClienteBtn.addEventListener('click', function(e) {
+        if (this.classList.contains('disabled')) {
+            e.preventDefault();
+            showToast('Selecciona una campaña para identificar el cliente.');
         }
     });
 

@@ -327,4 +327,100 @@ class SeleccionadosAccessTest extends TestCase
         // Si llega aquí sin error y devuelve un xlsx, la restricción es correcta;
         // la validación de contenido se cubre en los tests de data().
     }
+
+    // -------------------------------------------------------------------------
+    // Descargas masivas: por cliente y consolidado
+    // -------------------------------------------------------------------------
+
+    /** Convierte la respuesta de descarga en un spreadsheet para inspeccionar hojas y celdas. */
+    private function spreadsheetFromResponse($response)
+    {
+        ob_start();
+        $response->baseResponse->sendContent();
+        $content = ob_get_clean();
+
+        $path = tempnam(sys_get_temp_dir(), 'seleccionados_test_') . '.xlsx';
+        file_put_contents($path, $content);
+
+        return \PhpOffice\PhpSpreadsheet\IOFactory::load($path);
+    }
+
+    /** Valores de la columna A (Campaña) de la hoja, sin encabezado. */
+    private function campanasEnHoja($sheet): array
+    {
+        $campanas = [];
+        foreach ($sheet->toArray(null, true, true, true) as $i => $fila) {
+            if ($i > 1 && $fila['A'] !== null) {
+                $campanas[] = $fila['A'];
+            }
+        }
+
+        return array_values(array_unique($campanas));
+    }
+
+    public function test_export_por_cliente_genera_una_hoja_por_campana_del_mismo_nit(): void
+    {
+        [$rrhhA, , $campaignAId] = $this->seedTwoCompanies();
+
+        DB::table('campaigns')->insert([
+            'nit' => 'NIT_A', 'nombre' => 'Campaña A2',
+            'fechaini' => now(), 'fechafin' => now()->addMonth(),
+        ]);
+
+        $response = $this->actingAs($rrhhA)
+            ->get(route('seleccionados.export.cliente', ['idcampaign' => $campaignAId]));
+
+        $response->assertOk();
+        $this->assertStringContainsStringIgnoringCase('spreadsheet', $response->headers->get('Content-Type') ?? '');
+
+        $sheets = $this->spreadsheetFromResponse($response)->getSheetNames();
+        $this->assertSame(['Campaña A', 'Campaña A2'], $sheets, 'Una hoja por campaña del NIT, sin campañas de otros NIT');
+    }
+
+    public function test_export_por_cliente_sin_campana_rechaza_la_solicitud(): void
+    {
+        [$rrhhA] = $this->seedTwoCompanies();
+
+        $this->actingAs($rrhhA)
+            ->get(route('seleccionados.export.cliente'))
+            ->assertStatus(422);
+    }
+
+    public function test_export_por_cliente_con_campana_ajena_responde_403(): void
+    {
+        [$rrhhA, , , $campaignBId] = $this->seedTwoCompanies();
+
+        $this->actingAs($rrhhA)
+            ->get(route('seleccionados.export.cliente', ['idcampaign' => $campaignBId]))
+            ->assertStatus(403);
+    }
+
+    public function test_export_consolidado_rrhh_solo_incluye_campanas_de_su_nit(): void
+    {
+        [$rrhhA] = $this->seedTwoCompanies();
+
+        $response = $this->actingAs($rrhhA)
+            ->get(route('seleccionados.export.consolidado'));
+
+        $response->assertOk();
+        $spreadsheet = $this->spreadsheetFromResponse($response);
+        $this->assertSame(['Consolidado'], $spreadsheet->getSheetNames());
+
+        $sheet = $spreadsheet->getSheetByName('Consolidado');
+        $this->assertSame('Campaña', $sheet->getCell('A1')->getValue());
+        $this->assertSame(['Campaña A'], $this->campanasEnHoja($sheet));
+    }
+
+    public function test_export_consolidado_admin_incluye_todas_ignorando_filtro_de_campana(): void
+    {
+        [, $admin, $campaignAId] = $this->seedTwoCompanies();
+
+        $response = $this->actingAs($admin)
+            ->get(route('seleccionados.export.consolidado', ['idcampaign' => $campaignAId]));
+
+        $response->assertOk();
+        $sheet = $this->spreadsheetFromResponse($response)->getSheetByName('Consolidado');
+
+        $this->assertSame(['Campaña A', 'Campaña B'], $this->campanasEnHoja($sheet));
+    }
 }

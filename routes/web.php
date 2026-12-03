@@ -251,6 +251,8 @@ Route::prefix('colaborador-hijos')->name('colaborador_hijos.')->group(function (
 Route::get('/seleccionados',        [SeleccionadosController::class, 'index'])->name('seleccionados.index');
 Route::get('/seleccionados/data',   [SeleccionadosController::class, 'data'])->name('seleccionados.data');
 Route::get('/seleccionados/export', [SeleccionadosController::class, 'export'])->name('seleccionados.export');
+Route::get('/seleccionados/export/cliente', [SeleccionadosController::class, 'exportPorCliente'])->name('seleccionados.export.cliente');
+Route::get('/seleccionados/export/consolidado', [SeleccionadosController::class, 'exportConsolidado'])->name('seleccionados.export.consolidado');
 
 /**
  * Campaign Toys (área general + importaciones)
